@@ -8,8 +8,7 @@ on:
       - 'index.html'
       - 'manifest.webmanifest'
       - 'sw.js'
-      - 'icons/**'
-      - 'android-res/**'
+      - '*.png'
       - '.github/workflows/build-apk.yml'
 
 permissions:
@@ -33,9 +32,9 @@ jobs:
 
       - name: Copy the app into the web folder
         run: |
-          mkdir www
+          mkdir -p www/icons
           cp index.html manifest.webmanifest sw.js www/
-          cp -r icons www/icons
+          cp icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon-48.png www/icons/
 
       - name: Create the Android wrapper project
         run: |
@@ -55,8 +54,16 @@ jobs:
 
       - name: Launcher icon, splash and bar colors
         run: |
+          sudo apt-get update -y >/dev/null && sudo apt-get install -y imagemagick >/dev/null
           RES=android/app/src/main/res
-          cp -r android-res/* "$RES"/
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d=${pair%%:*}; s=${pair##*:}
+            mkdir -p "$RES/mipmap-$d"
+            convert icon-512.png -resize ${s}x${s} "$RES/mipmap-$d/ic_launcher.png"
+            cp "$RES/mipmap-$d/ic_launcher.png" "$RES/mipmap-$d/ic_launcher_round.png"
+          done
+          mkdir -p "$RES/values"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="orbit_splash">#0A0F18</color>\n</resources>\n' > "$RES/values/orbit_colors.xml"
           STY="$RES/values/styles.xml"
           sed -i 's#@drawable/splash#@color/orbit_splash#g' "$STY" || true
           if grep -q 'Theme.SplashScreen' "$STY"; then
