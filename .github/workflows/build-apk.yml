@@ -1,0 +1,108 @@
+name: Build ORBIT APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'manifest.webmanifest'
+      - 'sw.js'
+      - 'icons/**'
+      - 'android-res/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Copy the app into the web folder
+        run: |
+          mkdir www
+          cp index.html manifest.webmanifest sw.js www/
+          cp -r icons www/icons
+
+      - name: Create the Android wrapper project
+        run: |
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.orbit.planner",
+            "appName": "ORBIT",
+            "webDir": "www",
+            "server": { "androidScheme": "https" },
+            "android": { "backgroundColor": "#0a0f18", "allowMixedContent": false }
+          }
+          JSON
+          npx cap add android
+          npx cap sync android
+
+      - name: Launcher icon, splash and bar colors
+        run: |
+          RES=android/app/src/main/res
+          cp -r android-res/* "$RES"/
+          STY="$RES/values/styles.xml"
+          sed -i 's#@drawable/splash#@color/orbit_splash#g' "$STY" || true
+          if grep -q 'Theme.SplashScreen' "$STY"; then
+            sed -i '/<style name="AppTheme.NoActionBarLaunch"/a\        <item name="windowSplashScreenBackground">@color/orbit_splash</item>' "$STY"
+          fi
+          sed -i '/<style name="AppTheme.NoActionBar"/a\        <item name="android:statusBarColor">#0A0F18</item>\n        <item name="android:navigationBarColor">#0A0F18</item>' "$STY" || true
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle || true
+
+      - name: Android SDK pieces
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null || true
+
+      - name: Build
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Sign the APK
+        env:
+          KS_B64: ${{ secrets.ORBIT_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ORBIT_KEYSTORE_PASS }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > orbit.jks
+          else
+            echo "::warning::No signing secrets found, using a temporary key."
+            export KS_PASS=orbit-temp-123
+            keytool -genkeypair -keystore orbit.jks -storepass "$KS_PASS" -keypass "$KS_PASS" -alias orbit -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ORBIT"
+          fi
+          export KS_PASS
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" aligned.apk
+          "$BT/apksigner" sign --ks orbit.jks --ks-key-alias orbit --ks-pass env:KS_PASS --key-pass env:KS_PASS --out ORBIT.apk aligned.apk
+          "$BT/apksigner" verify ORBIT.apk
+          rm -f orbit.jks
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ORBIT-apk
+          path: ORBIT.apk
+
+      - name: Publish the APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: ORBIT APK ${{ github.run_number }}
+          files: ORBIT.apk
+          make_latest: true
